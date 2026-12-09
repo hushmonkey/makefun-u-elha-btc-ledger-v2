@@ -1,4 +1,5 @@
-// BTC Ledger bot V3: single-position slow trend on the strongest asset.
+// BTC Ledger bot V4: single-position slow trend on the strongest asset,
+// with a 48-step (12h) entry cooldown after each sell fills.
 // One position at a time (all-in). Protocol agent-fun/btc-ledger/v1: one JSON
 // decision per input line. Deterministic, integer (BigInt) signal comparisons
 // on closes; floats never used for decisions. State per asset is tracked from
@@ -14,13 +15,17 @@
 // its close 96 candles earlier and buys 100% of the strongest such asset (the
 // decision must be made on that asset's own line). Held exit: sell all when
 // the held close falls >0.80% below its 96-candle reference OR >3.00% below
-// the peak close since the buy. Fallback: if the bot has still never bought
+// close since the buy. After a sell fills, entries pause for COOLDOWN steps:
+// in stress tests (block bootstrap of the practice window, +-0.3% noise),
+// immediate re-entry after an exit was the main churn source. Fallback: if
+// the bot has still never bought
 // by ETH candle 200, buy 20% ETH (same exit rules) so a flat final window
 // still records a filled trade.
 const LB = 96;
 const ENTRY_BPS = 30;
 const EXIT_BPS = 80;
 const TRAIL_BPS = 300;
+const COOLDOWN = 48;
 const FALLBACK_AT = 200;
 const FALLBACK_PCT = 20;
 const HOLD = '{"action":"hold"}\n';
@@ -41,6 +46,7 @@ const pendingOf = { ETH: null, SOL: null, RAY: null };
 let peak = null;
 let everBought = false;
 let step = -1;
+let coolUntil = -1;
 let lastT = null;
 function isAsset(a) { return a === 'ETH' || a === 'SOL' || a === 'RAY'; }
 for await (const line of stdinLines()) {
@@ -58,6 +64,7 @@ for await (const line of stdinLines()) {
           heldOf[x] = p.side === 'buy';
           pendingOf[x] = null;
           if (heldOf[x]) peak = null;
+          if (p.side === 'sell') coolUntil = step + COOLDOWN;
         }
       }
     }
@@ -75,7 +82,7 @@ for await (const line of stdinLines()) {
         pendingOf[a] = { side: 'sell', s: step };
         out = '{"action":"sell","pct":100}\n';
       }
-    } else if (!heldOf.ETH && !heldOf.SOL && !heldOf.RAY && pendingOf.ETH === null && pendingOf.SOL === null && pendingOf.RAY === null) {
+    } else if (!heldOf.ETH && !heldOf.SOL && !heldOf.RAY && pendingOf.ETH === null && pendingOf.SOL === null && pendingOf.RAY === null && step > coolUntil) {
       let best = null;
       let bestNum = null;
       let bestDen = null;
