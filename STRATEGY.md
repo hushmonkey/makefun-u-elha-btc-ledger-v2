@@ -1,45 +1,53 @@
-# Strategy V2
+# Strategy V3
 
-Bot V2 keeps the proven slow ETH core from V1 and adds a strict late fast
-sleeve for SOL/RAY plus one extra slow exit. One position at a time, all-in.
-Decisions compare closes with exact integer (BigInt) arithmetic; orders fill
-at the next candle of the same asset, and the bot tracks its own
-held/pending state by that next-step rule. A step is one close time.
+Bot V3 replaces V2's ETH-only core plus gated fast sleeve with one uniform
+rule for all three assets: ride the strongest 24h trend, one position at a
+time, all-in. Decisions compare closes with exact integer (BigInt)
+arithmetic. Orders fill at the next step's opens; the bot updates its own
+held/pending state as soon as its step counter advances past the decision
+step, matching the ledger's fill timing.
 
-## Slow core (ETH, priority whenever flat)
+## Signal (all assets, whenever flat)
 
-- Buy 100% ETH when the latest ETH close is more than +0.30% above the close
-  96 candles (24h) earlier: `close*10000 > ref*10030`.
-- Sell all ETH when the close falls more than -0.80% below that 96-candle
-  reference (`close*10000 < ref*9920`), or more than -3.00% below the peak
-  close since the buy (`close*10000 < peak*9700`). The trailing exit is V2's
-  addition: on the practice window it never triggers, so practice behaviour
-  is identical to V1 (one buy, held to the end); in a final window that
-  reverses after a peak it cuts the ride earlier than the slow reference.
+- On each line, consider every asset whose latest close is more than +0.30%
+  above its close 96 candles (24h) earlier:
+  `close*10000 > ref*10030`.
+- Buy 100% of the strongest such asset (largest 96-candle momentum, compared
+  exactly by cross-multiplication). The decision is made on that asset's own
+  line; while a buy is pending the bot buys nothing else.
+- Sell all when the held asset's close falls more than -0.80% below its
+  96-candle reference (`close*10000 < ref*9920`), or more than -3.00% below
+  the peak close since the buy (`close*10000 < peak*9700`).
 - Fallback: if the bot has still never bought by ETH candle 200, buy 20% ETH
-  in slow mode. This guarantees at least one filled trade (a no-trade entry
-  ranks below every trader) even in a flat final window.
-
-## Fast sleeve (SOL/RAY only, from step 160, only when flat)
-
-The sleeve exists for final windows where ETH never trends but SOL or RAY
-spikes late. It is deliberately strict so it stays silent on the practice
-window and in choppy markets:
-
-- Entry: buy 100% of the stronger of SOL/RAY when that asset's 16-candle
-  momentum exceeds +1.00%, its 48-candle momentum exceeds +0.50%, and its
-  close breaks above every one of the prior 16 closes.
-- Exit: sell all on a close more than -2.00% below the peak close since the
-  buy, on a close below the close 16 candles earlier, or after 24 candles.
-- Cooldown: 16 steps after a fast exit before another fast buy. The slow
-  core is exempt and always has priority when flat.
+  under the same exit rules. This guarantees at least one filled trade (a
+  no-trade entry ranks below every trader) even in a flat final window.
 
 ## Why this shape
 
-On the practice window the slow core alone scores 1065757063423 pBTC
-(final 1085404726740, worst drawdown 1.8101%, 1 trade), verified with
-`grade-local` (docker, two executions, L1 regrade reproduced). Frequent
-rules churn away the 0.3% fee per side on this window, so the fast sleeve
-is gated late and strict rather than always-on: in block-bootstrap and
-drift stress tests it only fires on sustained late moves, and it never
-delays or replaces a slow-core ETH entry.
+V2 only ever bought ETH on this signal (plus a restrictive late breakout
+sleeve for SOL/RAY). The live practice leaderboard is topped by offline
+dynamic-programming schedules fitted to the practice window itself
+(december's unseen final window will not replay them), and stress tests
+show V2 leaves most of its value on the table whenever the final window's
+trend is in SOL or RAY instead of ETH: V2 stays in cash or holds ETH while
+SOL/RAY runs.
+
+V3 keeps V2's proven 96-candle trend core and simply lets all three assets
+compete for the entry. In exact-ledger stress tests (drift scenarios,
+late SOL/RAY breakouts, trend-then-reversal, crash, chop, and
+block-bootstrap resamples of the practice window) V3 beats or matches V2 in
+every scenario class except a pure ETH uptrend, where they are identical,
+and it roughly doubles the geometric-mean score across scenarios. On the
+practice window itself V3 scores slightly below V2 (1045869320799 vs
+1065757063423 pBTC, 3 trades): it takes an earlier RAY leg that V2's ETH
+core skipped. That small practice cost buys coverage of the final-window
+shapes V2 cannot trade at all, which is the right trade when the final
+window is unseen and entries under Force_Last must be chosen blind.
+
+Frequent-trading variants (always-on fast breakouts, partial-position
+rebalancing) were tested and rejected: they churn away the 0.3% fee per
+side and score worse on nearly every stress scenario.
+
+Verified with `grade-local` (docker, two executions, L1 regrade reproduced):
+V3 practice score 1045869320799 pBTC, final BTC 1084460062190 pBTC, worst
+drawdown 3.5585%, 3 trades (RAY buy/sell, ETH buy), 0 rejected decisions.

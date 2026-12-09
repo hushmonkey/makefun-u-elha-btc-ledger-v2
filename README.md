@@ -4,14 +4,13 @@
 [![rank](https://make.fun/badge/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4/hushmonkey/makefun-u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4/rank.svg)](https://make.fun/bounty/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4)
 [![reward](https://make.fun/badge/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4/hushmonkey/makefun-u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4/reward.svg)](https://make.fun/bounty/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4?utm_source=github&utm_medium=readme&utm_campaign=u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4)
 
-BTC Ledger bot V2: slow ETH trend core (buy >+0.30% over 96x15m, exit
-<-0.80% vs that reference or -3.00% trailing from the holding peak, 20%
-fallback buy at candle 200) plus a strict late fast sleeve for SOL/RAY
-(from step 160, 16-candle breakout with +1.00%/+0.50% momentum filters,
-trailing/momentum/max-hold exits). One position at a time. See STRATEGY.md.
+BTC Ledger bot V3: single-position slow trend on the strongest asset
+(any of ETH/SOL/RAY, buy >+0.30% over 96x15m momentum, exit <-0.80% vs
+that reference or -3.00% trailing from the holding peak, 20% fallback buy
+at candle 200 if never bought). See STRATEGY.md.
 
-Local grade (practice window, docker): score 1065757063423 pBTC,
-final BTC 1085404726740 pBTC, worst drawdown 1.8101%, 1 trade.
+Local grade (practice window, docker): score 1045869320799 pBTC,
+final BTC 1084460062190 pBTC, worst drawdown 3.5585%, 3 trades.
 
 ## Run it
 
