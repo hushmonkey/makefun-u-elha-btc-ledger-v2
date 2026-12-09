@@ -2,18 +2,21 @@
 // One position at a time (all-in). Protocol agent-fun/btc-ledger/v1: one JSON
 // decision per input line. Deterministic, integer (BigInt) signal comparisons
 // on closes; floats never used for decisions. State per asset is tracked from
-// the bot's own orders: an order decided at candle t fills at the next candle
-// of that asset, so held/pending update when that asset's next line arrives
-// (its close time is t + 15m). Missing candles simply delay the update.
+// the bot's own orders: an order decided at step s fills at the opens of step
+// s+1, before that step's first line, so held/pending update as soon as the
+// step counter advances past the decision step. (If an asset has no candle at
+// s+1 its order does not fill in the ledger; the bot then believes it held
+// until its own exit logic next fires on that asset. Such gaps are capped at
+// 2% of steps by the competition rules, and the practice/final windows are
+// complete in practice.)
 // Signal (24h momentum, LB=96 candles): when flat with nothing pending, on
-// each line the bot compares every asset whose close is >0.30% above its
-// close 96 candles earlier and buys 100% of the strongest such asset (the
+// each line the bot compares every asset whose latest close is >0.30% above
+// its close 96 candles earlier and buys 100% of the strongest such asset (the
 // decision must be made on that asset's own line). Held exit: sell all when
 // the held close falls >0.80% below its 96-candle reference OR >3.00% below
 // the peak close since the buy. Fallback: if the bot has still never bought
 // by ETH candle 200, buy 20% ETH (same exit rules) so a flat final window
 // still records a filled trade.
-const STEP_MS = 15 * 60_000;
 const LB = 96;
 const ENTRY_BPS = 30;
 const EXIT_BPS = 80;
@@ -45,14 +48,20 @@ for await (const line of stdinLines()) {
   let c;
   try { c = JSON.parse(line); } catch { c = null; }
   if (c && typeof c === 'object' && isAsset(c.asset) && Number.isSafeInteger(c.t) && typeof c.close === 'string' && /^[0-9]{1,20}$/.test(c.close)) {
-    if (lastT === null || c.t > lastT) { step += 1; lastT = c.t; }
-    const a = c.asset;
-    if (pendingOf[a] !== null && c.t === pendingOf[a].t + STEP_MS) {
-      heldOf[a] = pendingOf[a].side === 'buy';
-      pendingOf[a] = null;
-      if (heldOf[a]) peak = null;
-      else peak = null;
+    if (lastT === null || c.t > lastT) {
+      step += 1;
+      lastT = c.t;
+      // Orders decided in earlier steps filled at this step's opens.
+      for (const x of ['ETH', 'SOL', 'RAY']) {
+        const p = pendingOf[x];
+        if (p !== null && p.s < step) {
+          heldOf[x] = p.side === 'buy';
+          pendingOf[x] = null;
+          if (heldOf[x]) peak = null;
+        }
+      }
     }
+    const a = c.asset;
     const close = BigInt(c.close);
     closes[a].push(close);
     if (closes[a].length > 200) closes[a].shift();
@@ -63,7 +72,7 @@ for await (const line of stdinLines()) {
       if (arr.length > LB && close * 10000n < arr[arr.length - 1 - LB] * BigInt(10000 - EXIT_BPS)) doExit = true;
       if (peak !== null && close * 10000n < peak * BigInt(10000 - TRAIL_BPS)) doExit = true;
       if (doExit) {
-        pendingOf[a] = { side: 'sell', t: c.t };
+        pendingOf[a] = { side: 'sell', s: step };
         out = '{"action":"sell","pct":100}\n';
       }
     } else if (!heldOf.ETH && !heldOf.SOL && !heldOf.RAY && pendingOf.ETH === null && pendingOf.SOL === null && pendingOf.RAY === null) {
@@ -84,12 +93,12 @@ for await (const line of stdinLines()) {
         }
       }
       if (best !== null && best === a) {
-        pendingOf[a] = { side: 'buy', t: c.t };
+        pendingOf[a] = { side: 'buy', s: step };
         everBought = true;
         out = '{"action":"buy","pct":100}\n';
       }
       if (out === HOLD && !everBought && a === 'ETH' && closes.ETH.length >= FALLBACK_AT) {
-        pendingOf.ETH = { side: 'buy', t: c.t };
+        pendingOf.ETH = { side: 'buy', s: step };
         everBought = true;
         out = '{"action":"buy","pct":20}\n';
       }
