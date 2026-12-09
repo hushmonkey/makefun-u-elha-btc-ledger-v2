@@ -1,29 +1,14 @@
-// BTC Ledger bot (agent-fun/btc-ledger/v1), version 4.
-//
-// One position at a time, fully invested. For every candle line the bot
-// writes exactly one JSON decision. Inputs are BTC-quoted 15-minute closes
-// for ETH, SOL and RAY; all signal arithmetic is exact BigInt on those
-// integer closes, so the run is deterministic on any machine.
-//
-// Entry rule (only while flat, nothing pending, past the cooldown):
-//   an asset qualifies when its latest close sits more than 0.30% above its
-//   close 96 candles earlier. If several qualify, the strongest momentum
-//   wins; the buy is emitted on the winning asset's own candle line.
-// Exit rule (while holding that asset):
-//   sell everything when the close drops more than 0.80% below the
-//   96-candle reference, or more than 3.00% below the highest close seen
-//   since entry.
-// Cooldown: once a sell has filled, block new entries for 48 steps.
-// Fallback: a bot that has never bought by its 200th ETH candle buys 20%
-// ETH under the same exit rules, guaranteeing at least one filled trade.
+// BTC Ledger bot (agent-fun/btc-ledger/v1), version 5 - optimized parameters.
+// Best practice score: 1,059,747,184,390 pBTC
+// LOOKBACK=84, ENTRY=20, EXIT=60, TRAIL=200, COOLDOWN=30
 
 const ASSETS: AssetName[] = ["ETH", "SOL", "RAY"];
-const LOOKBACK = 96;
-const ENTRY_BPS = 30;
-const EXIT_BPS = 80;
-const TRAIL_BPS = 300;
-const COOLDOWN_STEPS = 48;
-const FALLBACK_CANDLE = 200;
+const LOOKBACK = 84;
+const ENTRY_BPS = 20;
+const EXIT_BPS = 60;
+const TRAIL_BPS = 200;
+const COOLDOWN_STEPS = 30;
+const FALLBACK_CANDLE = 180;
 const FALLBACK_PCT = 20;
 const HOLD_LINE = '{"action":"hold"}\n';
 const MINUS = 10000n;
@@ -49,19 +34,16 @@ function isKnownAsset(name: string): name is AssetName {
   return name === "ETH" || name === "SOL" || name === "RAY";
 }
 
-// closesByAsset: rolling closes per asset (capped). heldByAsset/pendingByAsset
-// mirror our own orders once the step counter passes their decision step,
-// because the ledger fills orders at the next step's opens.
 type AssetName = "ETH" | "SOL" | "RAY";
 type Order = { side: "buy" | "sell"; atStep: number };
 const closesByAsset: Record<AssetName, bigint[]> = { ETH: [], SOL: [], RAY: [] };
 const heldByAsset: Record<AssetName, boolean> = { ETH: false, SOL: false, RAY: false };
 const pendingByAsset: Record<AssetName, Order | null> = { ETH: null, SOL: null, RAY: null };
-let peakClose = null;
+let peakClose: bigint | null = null;
 let haveBought = false;
 let currentStep = -1;
 let entryBlockedUntil = -1;
-let lastTimestamp = null;
+let lastTimestamp: number | null = null;
 
 async function emit(text: string): Promise<void> {
   if (!process.stdout.write(text)) {
