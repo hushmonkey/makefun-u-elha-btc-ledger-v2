@@ -5,11 +5,11 @@
 
 const ASSETS: AssetName[] = ["ETH", "SOL", "RAY"];
 const LOOKBACK = 24;
-const ENTRY_BPS = 30;
-const EXIT_BPS = 80;
-const TRAIL_BPS = 300;
+const ENTRY_BPS = 15;
+const EXIT_BPS = 60;
+const TRAIL_BPS = 120;
 const TIME_EXIT_STEPS = 48;
-const POSITION_PCT = 20;
+const POSITION_PCT = 25;
 const MIN_HOLD_STEPS = 2;
 
 const HOLD_LINE = '{"action":"hold"}\n';
