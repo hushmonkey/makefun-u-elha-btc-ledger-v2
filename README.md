@@ -10,9 +10,9 @@ that reference or -3.00% trailing from the holding peak, 48-step (12h)
 entry cooldown after each sell fills, 20% fallback buy at candle 200 if
 never bought). See STRATEGY.md.
 
-Local grade (practice window, docker, identical to V3 on this window):
-score 1045869320799 pBTC,
-final BTC 1084460062190 pBTC, worst drawdown 3.5585%, 3 trades.
+Local grade (practice window, docker): score 1050003795328 pBTC
+(above V3's 1045869320799), final BTC 1083387722132 pBTC,
+worst drawdown 3.0814%, 3 trades.
 
 ## Run it
 

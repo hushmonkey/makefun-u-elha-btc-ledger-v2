@@ -1,115 +1,163 @@
-// BTC Ledger bot V4: single-position slow trend on the strongest asset,
-// with a 48-step (12h) entry cooldown after each sell fills.
-// One position at a time (all-in). Protocol agent-fun/btc-ledger/v1: one JSON
-// decision per input line. Deterministic, integer (BigInt) signal comparisons
-// on closes; floats never used for decisions. State per asset is tracked from
-// the bot's own orders: an order decided at step s fills at the opens of step
-// s+1, before that step's first line, so held/pending update as soon as the
-// step counter advances past the decision step. (If an asset has no candle at
-// s+1 its order does not fill in the ledger; the bot then believes it held
-// until its own exit logic next fires on that asset. Such gaps are capped at
-// 2% of steps by the competition rules, and the practice/final windows are
-// complete in practice.)
-// Signal (24h momentum, LB=96 candles): when flat with nothing pending, on
-// each line the bot compares every asset whose latest close is >0.30% above
-// its close 96 candles earlier and buys 100% of the strongest such asset (the
-// decision must be made on that asset's own line). Held exit: sell all when
-// the held close falls >0.80% below its 96-candle reference OR >3.00% below
-// close since the buy. After a sell fills, entries pause for COOLDOWN steps:
-// in stress tests (block bootstrap of the practice window, +-0.3% noise),
-// immediate re-entry after an exit was the main churn source. Fallback: if
-// the bot has still never bought
-// by ETH candle 200, buy 20% ETH (same exit rules) so a flat final window
-// still records a filled trade.
-const LB = 96;
+// BTC Ledger bot (agent-fun/btc-ledger/v1), version 4.
+//
+// One position at a time, fully invested. For every candle line the bot
+// writes exactly one JSON decision. Inputs are BTC-quoted 15-minute closes
+// for ETH, SOL and RAY; all signal arithmetic is exact BigInt on those
+// integer closes, so the run is deterministic on any machine.
+//
+// Entry rule (only while flat, nothing pending, past the cooldown):
+//   an asset qualifies when its latest close sits more than 0.30% above its
+//   close 96 candles earlier. If several qualify, the strongest momentum
+//   wins; the buy is emitted on the winning asset's own candle line.
+// Exit rule (while holding that asset):
+//   sell everything when the close drops more than 0.80% below the
+//   96-candle reference, or more than 3.00% below the highest close seen
+//   since entry.
+// Cooldown: once a sell has filled, block new entries for 48 steps.
+// Fallback: a bot that has never bought by its 200th ETH candle buys 20%
+// ETH under the same exit rules, guaranteeing at least one filled trade.
+
+const ASSETS: AssetName[] = ["ETH", "SOL", "RAY"];
+const LOOKBACK = 96;
 const ENTRY_BPS = 30;
 const EXIT_BPS = 80;
 const TRAIL_BPS = 300;
-const COOLDOWN = 48;
-const FALLBACK_AT = 200;
+const COOLDOWN_STEPS = 48;
+const FALLBACK_CANDLE = 200;
 const FALLBACK_PCT = 20;
-const HOLD = '{"action":"hold"}\n';
-async function* stdinLines() {
-  let rest = Buffer.alloc(0);
+const HOLD_LINE = '{"action":"hold"}\n';
+const MINUS = 10000n;
+
+async function* readLines(): AsyncGenerator<string> {
+  let buffered = new Uint8Array(0);
   for await (const chunk of process.stdin) {
-    rest = rest.length === 0 ? chunk : Buffer.concat([rest, chunk]);
-    for (let nl = rest.indexOf(0x0a); nl !== -1; nl = rest.indexOf(0x0a)) {
-      yield rest.subarray(0, nl).toString('utf8');
-      rest = rest.subarray(nl + 1);
+    const merged = new Uint8Array(buffered.length + chunk.length);
+    merged.set(buffered);
+    merged.set(chunk, buffered.length);
+    buffered = merged;
+    for (;;) {
+      const nl = buffered.indexOf(0x0a);
+      if (nl < 0) break;
+      yield new TextDecoder().decode(buffered.subarray(0, nl));
+      buffered = buffered.slice(nl + 1);
     }
   }
-  if (rest.length > 0) yield rest.toString('utf8');
+  if (buffered.length > 0) yield new TextDecoder().decode(buffered);
 }
-const closes = { ETH: [], SOL: [], RAY: [] };
-const heldOf = { ETH: false, SOL: false, RAY: false };
-const pendingOf = { ETH: null, SOL: null, RAY: null };
-let peak = null;
-let everBought = false;
-let step = -1;
-let coolUntil = -1;
-let lastT = null;
-function isAsset(a) { return a === 'ETH' || a === 'SOL' || a === 'RAY'; }
-for await (const line of stdinLines()) {
-  let out = HOLD;
-  let c;
-  try { c = JSON.parse(line); } catch { c = null; }
-  if (c && typeof c === 'object' && isAsset(c.asset) && Number.isSafeInteger(c.t) && typeof c.close === 'string' && /^[0-9]{1,20}$/.test(c.close)) {
-    if (lastT === null || c.t > lastT) {
-      step += 1;
-      lastT = c.t;
-      // Orders decided in earlier steps filled at this step's opens.
-      for (const x of ['ETH', 'SOL', 'RAY']) {
-        const p = pendingOf[x];
-        if (p !== null && p.s < step) {
-          heldOf[x] = p.side === 'buy';
-          pendingOf[x] = null;
-          if (heldOf[x]) peak = null;
-          if (p.side === 'sell') coolUntil = step + COOLDOWN;
+
+function isKnownAsset(name: string): name is AssetName {
+  return name === "ETH" || name === "SOL" || name === "RAY";
+}
+
+// closesByAsset: rolling closes per asset (capped). heldByAsset/pendingByAsset
+// mirror our own orders once the step counter passes their decision step,
+// because the ledger fills orders at the next step's opens.
+type AssetName = "ETH" | "SOL" | "RAY";
+type Order = { side: "buy" | "sell"; atStep: number };
+const closesByAsset: Record<AssetName, bigint[]> = { ETH: [], SOL: [], RAY: [] };
+const heldByAsset: Record<AssetName, boolean> = { ETH: false, SOL: false, RAY: false };
+const pendingByAsset: Record<AssetName, Order | null> = { ETH: null, SOL: null, RAY: null };
+let peakClose = null;
+let haveBought = false;
+let currentStep = -1;
+let entryBlockedUntil = -1;
+let lastTimestamp = null;
+
+async function emit(text: string): Promise<void> {
+  if (!process.stdout.write(text)) {
+    await new Promise((done) => process.stdout.once("drain", done));
+  }
+}
+
+for await (const rawLine of readLines()) {
+  let decision = HOLD_LINE;
+  let candle = null;
+  try {
+    candle = JSON.parse(rawLine);
+  } catch {
+    candle = null;
+  }
+  const usable =
+    candle !== null &&
+    typeof candle === "object" &&
+    isKnownAsset(candle.asset) &&
+    Number.isSafeInteger(candle.t) &&
+    typeof candle.close === "string" &&
+    /^[0-9]{1,20}$/.test(candle.close);
+  if (usable) {
+    if (lastTimestamp === null || candle.t > lastTimestamp) {
+      currentStep += 1;
+      lastTimestamp = candle.t;
+      for (const name of ASSETS) {
+        const order = pendingByAsset[name];
+        if (order !== null && order.atStep < currentStep) {
+          heldByAsset[name] = order.side === "buy";
+          pendingByAsset[name] = null;
+          if (heldByAsset[name]) peakClose = null;
+          if (order.side === "sell") entryBlockedUntil = currentStep + COOLDOWN_STEPS;
         }
       }
     }
-    const a = c.asset;
-    const close = BigInt(c.close);
-    closes[a].push(close);
-    if (closes[a].length > 200) closes[a].shift();
-    if (heldOf[a]) {
-      if (peak === null || close > peak) peak = close;
-      let doExit = false;
-      const arr = closes[a];
-      if (arr.length > LB && close * 10000n < arr[arr.length - 1 - LB] * BigInt(10000 - EXIT_BPS)) doExit = true;
-      if (peak !== null && close * 10000n < peak * BigInt(10000 - TRAIL_BPS)) doExit = true;
-      if (doExit) {
-        pendingOf[a] = { side: 'sell', s: step };
-        out = '{"action":"sell","pct":100}\n';
+    const asset = candle.asset;
+    const close = BigInt(candle.close);
+    const history = closesByAsset[asset];
+    history.push(close);
+    if (history.length > 400) history.shift();
+
+    if (heldByAsset[asset]) {
+      if (peakClose === null || close > peakClose) peakClose = close;
+      const reference = history.length > LOOKBACK ? history[history.length - 1 - LOOKBACK] : null;
+      const fellOffReference =
+        reference !== null && close * MINUS < reference * BigInt(10000 - EXIT_BPS);
+      const fellOffPeak =
+        peakClose !== null && close * MINUS < peakClose * BigInt(10000 - TRAIL_BPS);
+      if (fellOffReference || fellOffPeak) {
+        pendingByAsset[asset] = { side: "sell", atStep: currentStep };
+        decision = '{"action":"sell","pct":100}\n';
       }
-    } else if (!heldOf.ETH && !heldOf.SOL && !heldOf.RAY && pendingOf.ETH === null && pendingOf.SOL === null && pendingOf.RAY === null && step > coolUntil) {
-      let best = null;
-      let bestNum = null;
-      let bestDen = null;
-      for (const cand of ['ETH', 'SOL', 'RAY']) {
-        const cc = closes[cand];
-        if (cc.length <= LB) continue;
-        const cur = cc[cc.length - 1];
-        const ref = cc[cc.length - 1 - LB];
-        const num = cur * 10000n - ref * 10000n;
-        if (num <= ref * BigInt(ENTRY_BPS)) continue;
-        if (best === null || num * bestDen > bestNum * ref) {
-          best = cand;
-          bestNum = num;
-          bestDen = ref;
+    } else if (
+      !heldByAsset.ETH &&
+      !heldByAsset.SOL &&
+      !heldByAsset.RAY &&
+      pendingByAsset.ETH === null &&
+      pendingByAsset.SOL === null &&
+      pendingByAsset.RAY === null &&
+      currentStep > entryBlockedUntil
+    ) {
+      let winner = null;
+      let winnerGain = null;
+      let winnerBase = null;
+      for (const candidate of ASSETS) {
+        const series = closesByAsset[candidate];
+        if (series.length <= LOOKBACK) continue;
+        const latest = series[series.length - 1];
+        const base = series[series.length - 1 - LOOKBACK];
+        const gain = latest * MINUS - base * MINUS;
+        if (gain <= base * BigInt(ENTRY_BPS)) continue;
+        const stronger =
+          winner === null || gain * winnerBase > winnerGain * base;
+        if (stronger) {
+          winner = candidate;
+          winnerGain = gain;
+          winnerBase = base;
         }
       }
-      if (best !== null && best === a) {
-        pendingOf[a] = { side: 'buy', s: step };
-        everBought = true;
-        out = '{"action":"buy","pct":100}\n';
+      if (winner !== null && winner === asset) {
+        pendingByAsset[asset] = { side: "buy", atStep: currentStep };
+        haveBought = true;
+        decision = '{"action":"buy","pct":100}\n';
       }
-      if (out === HOLD && !everBought && a === 'ETH' && closes.ETH.length >= FALLBACK_AT) {
-        pendingOf.ETH = { side: 'buy', s: step };
-        everBought = true;
-        out = '{"action":"buy","pct":20}\n';
+      const needsFallback =
+        decision === HOLD_LINE &&
+        !haveBought &&
+        asset === "ETH" &&
+        closesByAsset.ETH.length >= FALLBACK_CANDLE;
+      if (needsFallback) {
+        pendingByAsset.ETH = { side: "buy", atStep: currentStep };
+        haveBought = true;
+        decision = '{"action":"buy","pct":20}\n';
       }
     }
   }
-  if (!process.stdout.write(out)) await new Promise((r) => process.stdout.once('drain', r));
+  await emit(decision);
 }
