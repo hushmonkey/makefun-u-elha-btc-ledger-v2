@@ -9,7 +9,7 @@ const ENTRY_BPS = 30;
 const EXIT_BPS = 80;
 const TRAIL_BPS = 300;
 const TIME_EXIT_STEPS = 48;
-const POSITION_PCT = 33;
+const POSITION_PCT = 20;
 const MIN_HOLD_STEPS = 2;
 
 const HOLD_LINE = '{"action":"hold"}\n';
