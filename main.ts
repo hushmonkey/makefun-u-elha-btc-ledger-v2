@@ -4,11 +4,11 @@
 // Position sizing: 25% per asset (min 20%), max 3 concurrent
 
 const ASSETS: AssetName[] = ["ETH", "SOL", "RAY"];
-const LOOKBACK = 24;
+const LOOKBACK = 48;
 const ENTRY_BPS = 30;
 const EXIT_BPS = 80;
 const TRAIL_BPS = 300;
-const TIME_EXIT_STEPS = 0;
+const TIME_EXIT_STEPS = 48;
 const POSITION_PCT = 25;
 const MIN_HOLD_STEPS = 2;
 
