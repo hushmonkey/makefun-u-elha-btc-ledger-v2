@@ -6,7 +6,7 @@
 const ASSETS: AssetName[] = ["ETH", "SOL", "RAY"];
 const LOOKBACK = 24;
 const ENTRY_BPS = 30;
-const EXIT_BPS = 60;
+const EXIT_BPS = 80;
 const TRAIL_BPS = 200;
 const TIME_EXIT_STEPS = 48;
 const POSITION_PCT = 25;
